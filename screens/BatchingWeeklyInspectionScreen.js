@@ -140,7 +140,7 @@ function getDayInitials(guardChecks, day, fallbackName) {
 function createMaintenanceDailyState() {
   const tasks = BATCHING_INSPECTION_CONFIG.sheets[0].dailySections[1].tasks;
   return Object.fromEntries(
-    BATCHING_WORK_DAYS.map((day) => [
+    BATCHING_WEEK_DAYS.map((day) => [
       day,
       {
         initials: "",
@@ -180,6 +180,32 @@ function createEnvDailyLogState() {
       ),
     ])
   );
+}
+
+function clearUnperformedBatchingInitials(maintenance, logbook) {
+  const cleanedMaintenance = Object.fromEntries(
+    Object.entries(maintenance).map(([day, entry]) => [
+      day,
+      Object.values(entry?.tasks || {}).some((status) => String(status || "").trim())
+        ? entry
+        : { ...entry, initials: "" },
+    ])
+  );
+  const cleanSlot = (slot) => (
+    String(slot?.status || "").trim() ? slot : { ...slot, initials: "" }
+  );
+  const cleanedLogbook = Object.fromEntries(
+    Object.entries(logbook).map(([day, groups]) => [
+      day,
+      Object.fromEntries(Object.entries(groups || {}).map(([group, value]) => [
+        group,
+        value && "initials" in value
+          ? cleanSlot(value)
+          : Object.fromEntries(Object.entries(value || {}).map(([slot, entry]) => [slot, cleanSlot(entry)])),
+      ])),
+    ])
+  );
+  return { maintenance: cleanedMaintenance, logbook: cleanedLogbook };
 }
 
 function createPowderDeliveriesState() {
@@ -464,30 +490,20 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
     [notOperationalDays]
   );
 
-  const lastAutoInitialsRef = useRef({});
-
   useEffect(() => {
     const defaults = Object.fromEntries(
       BATCHING_WEEK_DAYS.map((day) => [day, getDayInitials(guardChecks, day, completedBy)])
     );
-    const previous = lastAutoInitialsRef.current;
-    lastAutoInitialsRef.current = defaults;
-
-    // Fill when empty, when it is a partial prefix, or when it still holds the last auto-filled value.
     const resolve = (current, day) => {
       const next = defaults[day];
-      if (!next) return current;
-      const value = String(current || "").trim().toUpperCase();
-      if (!value) return next;
-      if (value === previous[day] && value !== next) return next;
-      if (value.length < next.length && next.startsWith(value)) return next;
-      return current;
+      return next && !String(current || "").trim() ? next : current;
     };
 
     setMaintenanceDaily((prev) => {
       let changed = false;
       const result = { ...prev };
-      BATCHING_WORK_DAYS.forEach((day) => {
+      BATCHING_WEEK_DAYS.forEach((day) => {
+        if (!Object.values(prev[day]?.tasks || {}).some((status) => String(status || "").trim())) return;
         const next = resolve(prev[day]?.initials, day);
         if (next !== prev[day]?.initials) {
           result[day] = { ...prev[day], initials: next };
@@ -506,6 +522,7 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
         const nextDay = { ...dayState };
         Object.entries(dayState).forEach(([groupKey, groupState]) => {
           if (groupState && typeof groupState === "object" && "initials" in groupState) {
+            if (!String(groupState.status || "").trim()) return;
             const next = resolve(groupState.initials, day);
             if (next !== groupState.initials) {
               nextDay[groupKey] = { ...groupState, initials: next };
@@ -515,6 +532,7 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
           }
           const nextGroup = { ...groupState };
           Object.entries(groupState || {}).forEach(([slot, slotState]) => {
+            if (!String(slotState?.status || "").trim()) return;
             const next = resolve(slotState?.initials, day);
             if (next !== slotState?.initials) {
               nextGroup[slot] = { ...slotState, initials: next };
@@ -543,7 +561,7 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
       });
       return changed ? result : prev;
     });
-  }, [guardChecks, completedBy]);
+  }, [guardChecks, completedBy, maintenanceDaily, envDailyLog]);
 
   const pickerCurrentValue = timePickerTarget
     ? powderDeliveries[timePickerTarget.day]?.[timePickerTarget.index]?.[timePickerTarget.field] || ""
@@ -556,8 +574,10 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
     (defectModalVisible && defectTarget.type === "weekly");
 
   useEffect(() => {
+    if (operationalWeekDays.length > 0 && !operationalWeekDays.includes(maintenanceDay)) {
+      setMaintenanceDay(operationalWeekDays[0]);
+    }
     if (operationalWorkDays.length > 0) {
-      if (!operationalWorkDays.includes(maintenanceDay)) setMaintenanceDay(operationalWorkDays[0]);
       if (!operationalWorkDays.includes(qualityDay)) setQualityDay(operationalWorkDays[0]);
     }
     if (operationalWeekDays.length > 0 && !operationalWeekDays.includes(envDay)) {
@@ -1241,6 +1261,7 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
       Object.fromEntries(
         Object.entries(source).map(([day, value]) => [day, offDays.has(day) && blank[day] ? blank[day] : value])
       );
+    const cleaned = clearUnperformedBatchingInitials(maintenanceDaily, envDailyLog);
 
     const payload = {
       __kind: BATCHING_INSPECTION_CONFIG.kind,
@@ -1251,12 +1272,12 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
       },
       health_and_safety: {
         daily_guard_checks: guardChecks,
-        plant_maintenance_daily: clearOffDays(maintenanceDaily, blankMaintenance),
+        plant_maintenance_daily: clearOffDays(cleaned.maintenance, blankMaintenance),
         weekly_equipment_checks: weeklyCompleted.health_and_safety.weekly_equipment_checks,
         plant_maintenance_weekly: weeklyCompleted.health_and_safety.plant_maintenance_weekly,
       },
       environmental: {
-        daily_logbook: clearOffDays(envDailyLog, blankEnvLog),
+        daily_logbook: clearOffDays(cleaned.logbook, blankEnvLog),
         powder_deliveries: powderDeliveries,
         emissions_ratings: clearOffDays(envEmissions, blankEmissions),
         environmental_weekly_checks: weeklyCompleted.environmental.environmental_weekly_checks,
@@ -1385,7 +1406,7 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
       }
     }
 
-    for (const day of operationalWorkDays) {
+    for (const day of operationalWeekDays) {
       if (!String(maintenanceDaily[day]?.initials || "").trim()) {
         return `Enter initials for ${day} in Plant Maintenance Daily Checks.`;
       }
@@ -1679,17 +1700,18 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
 
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Plant Maintenance Daily Checks</Text>
-          {operationalWorkDays.length === 0 ? (
-            <Text style={styles.helper}>Plant not operational Monday to Friday. No daily maintenance checks required.</Text>
+          {operationalWeekDays.length === 0 ? (
+            <Text style={styles.helper}>Plant not operational all week. No daily maintenance checks required.</Text>
           ) : (
             <>
-          <SectionPills options={operationalWorkDays} selected={maintenanceDay} onSelect={setMaintenanceDay} />
+          <SectionPills options={operationalWeekDays} selected={maintenanceDay} onSelect={setMaintenanceDay} />
           <TouchableOpacity style={styles.addButton} onPress={() => markAllMaintenanceTasksComplete(maintenanceDay)}>
             <Text style={styles.addButtonText}>Mark all as complete</Text>
           </TouchableOpacity>
           <TextInput
             style={styles.input}
-            value={maintenanceDaily[maintenanceDay].initials}
+            value={Object.values(maintenanceDaily[maintenanceDay].tasks).some((status) => String(status || "").trim()) ? maintenanceDaily[maintenanceDay].initials : ""}
+            editable={Object.values(maintenanceDaily[maintenanceDay].tasks).some((status) => String(status || "").trim())}
             onChangeText={(value) =>
               setMaintenanceDaily((prev) => ({
                 ...prev,
@@ -1810,7 +1832,8 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
                   />
                   <TextInput
                     style={styles.input}
-                    value={envDailyLog[envDay][group.key].initials}
+                    value={envDailyLog[envDay][group.key].status ? envDailyLog[envDay][group.key].initials : ""}
+                    editable={Boolean(envDailyLog[envDay][group.key].status)}
                     onChangeText={(value) =>
                       setEnvDailyLog((prev) => ({
                         ...prev,
@@ -1863,7 +1886,8 @@ export default function BatchingWeeklyInspectionScreen({ route, navigation }) {
                     />
                     <TextInput
                       style={styles.input}
-                      value={envDailyLog[envDay][group.key][slot].initials}
+                      value={envDailyLog[envDay][group.key][slot].status ? envDailyLog[envDay][group.key][slot].initials : ""}
+                      editable={Boolean(envDailyLog[envDay][group.key][slot].status)}
                       onChangeText={(value) =>
                         setEnvDailyLog((prev) => ({
                           ...prev,

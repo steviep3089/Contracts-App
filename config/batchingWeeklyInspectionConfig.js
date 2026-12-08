@@ -30,7 +30,7 @@ export const BATCHING_INSPECTION_CONFIG = {
           key: "plant_maintenance_daily",
           title: "Plant Maintenance Daily Checks",
           mode: "task_initials",
-          days: BATCHING_WORK_DAYS,
+          days: BATCHING_WEEK_DAYS,
           tasks: [
             "Is control room clean and tidy",
             "Is plant free from spillage and waste",
